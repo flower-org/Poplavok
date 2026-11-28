@@ -29,11 +29,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
- * One run (start to stop or finish) of a sell-down bot, as a Flower Flow. See {@link SellDownFlowBot} for how it's
+ * One run (start to stop or FINISH) of a sell-down bot, as a Flower Flow. See {@link SellDownFlowBot} for how it's
  * driven, and {@code SellDownFlow.md} for the diagram.
  * <p>
- * Loop: {@code reconcile} (apply order statuses) → {@code decide} (pure: what to do with the state and the last
- * price) → an action Step ({@code placeSells}, {@code cancelSells}, {@code placeBuy}) → {@code awaitEvent}, which
+ * Loop: {@code ORDERS_UPDATED} (apply order statuses) → {@code PRICE_CHANGED} (pure: what to do with the state and the last
+ * price) → an action Step ({@code PLACE_SELLS}, {@code CANCEL_SELLS}, {@code PLACE_BUY}) → {@code ON_EVENT}, which
  * waits on the Flow's {@link FlowEventBus} for whichever comes first: a command, a price, or an order status snapshot.
  * <p>
  * Order statuses come from {@link OrderStatuses}, which the Flow tells which orders to watch; how they're had (e.g.
@@ -42,9 +42,9 @@ import java.util.function.Consumer;
  * actions are exchange calls made directly from the Steps (they block a Flower thread; deferred
  * for now).
  */
-// TODO: exchange calls block the host's shared scheduler: the action Steps (placeSells, cancelSells, placeBuy,
-//  applyCommands) here, and OrderStatusPoller's getOrder rounds. Make them async or move them to their own executor.
-@FlowType(firstStep = "begin", note = "SellDown bot: sells levels as price falls, buys back at break-even")
+// TODO: exchange calls block the host's shared scheduler: the action Steps (PLACE_SELLS, CANCEL_SELLS, PLACE_BUY,
+//  APPLY_COMMANDS) here, and OrderStatusPoller's getOrder rounds. Make them async or move them to their own executor.
+@FlowType(firstStep = "INIT", note = "SellDown bot: sells levels as price falls, buys back at break-even")
 public class SellDownFlow {
     /** Sent to the Flow by {@link SellDownFlowBot}. */
     sealed interface Command permits SetTrigger, Stop {
@@ -75,16 +75,16 @@ public class SellDownFlow {
     @State(initialized = true) List<OrderStatuses.Snapshot> pendingOrderSnapshots = List.of();
 
     /**
-     * While true, {@code decide} places no new sells or buys and just waits; it acts again once it knows which
-     * orders are open. (Cancelling on finish, or for a new manual trigger, still goes ahead.)
+     * While true, {@code PRICE_CHANGED} places no new sells or buys and just waits; it acts again once it knows which
+     * orders are open. (Cancelling on FINISH, or for a new manual trigger, still goes ahead.)
      * <ul>
      *   <li>True at start: the orders left from a previous run aren't known yet.</li>
      *   <li>Set to true when a sell, cancel or buy fails: it may still have reached the exchange, so retrying
      *       right away could place a duplicate order.</li>
-     *   <li>Set back to false by {@code reconcile}, once it has applied fresh order statuses.</li>
+     *   <li>Set back to false by {@code ORDERS_UPDATED}, once it has applied fresh order statuses.</li>
      * </ul>
      */
-    @State boolean holdUntilPoll = true;
+    @State boolean ordersStale = true;
 
     /** Gets the state each time a Step changes it (see {@link #commit}). */
     @State final Consumer<SellDownBotState> botStatePersister;
@@ -103,7 +103,7 @@ public class SellDownFlow {
 
     /** Starts watching the inputs; nothing is done before the first order status snapshot. */
     @SimpleStepFunction(note = "initializes eventBus with inputs")
-    static Transition begin(@EventBus FlowEventBus bus,
+    static Transition INIT(@EventBus FlowEventBus bus,
 
                             @In Pollable<BigDecimal> prices,
                             @In Pollable<Command> commands,
@@ -113,7 +113,7 @@ public class SellDownFlow {
                             @Out OutPrm<CompletableFuture<List<Update<Command>>>> commandFuture,
                             @Out OutPrm<CompletableFuture<List<Update<OrderStatuses.Snapshot>>>> orderFuture,
 
-                            @StepRef(note = "eventBus initialized") Transition awaitEvent) {
+                            @StepRef(note = "eventBus initialized") Transition ON_EVENT) {
         CompletableFuture<List<Update<BigDecimal>>> localPriceFuture = prices.poll(0);
         CompletableFuture<List<Update<Command>>> localCommandFuture = commands.poll(0);
         CompletableFuture<List<Update<OrderStatuses.Snapshot>>> localOrderFuture = orders.poll(0);
@@ -126,54 +126,54 @@ public class SellDownFlow {
         bus.register(localPriceFuture);
         bus.register(localOrderFuture);
 
-        return awaitEvent;
+        return ON_EVENT;
     }
 
-    /** Applies order status snapshots, oldest first; a fresh view lifts {@code holdUntilPoll}. */
+    /** Applies order status snapshots, oldest first; a fresh view clears {@code ordersStale}. */
     @SimpleStepFunction(note = "applies order statuses")
-    static Transition reconcile(@InOut InOutPrm<SellDownBotState> botState,
+    static Transition ORDERS_UPDATED(@InOut InOutPrm<SellDownBotState> botState,
                                 @In Consumer<SellDownBotState> botStatePersister,
                                 @In List<OrderStatuses.Snapshot> pendingOrderSnapshots,
                                 @In Clock timeStamper,
-                                @Out OutPrm<Boolean> holdUntilPoll,
+                                @Out OutPrm<Boolean> ordersStale,
 
-                                @StepRef(note = "open orders tracked, hold lifted") Transition decide) {
+                                @StepRef(note = "open orders tracked, 'ordersStale' flag cleared") Transition PRICE_CHANGED) {
         SellDownBotState current = botState.getInValue();
         for (OrderStatuses.Snapshot snapshot : pendingOrderSnapshots) {
             current = SellDownActions.apply(current, snapshot, timeStamper.instant());
         }
         commit(botState, current, botStatePersister);
-        holdUntilPoll.setOutValue(false);
-        return decide;
+        ordersStale.setOutValue(false);
+        return PRICE_CHANGED;
     }
 
     /** Pure: picks the next action from the state and the last price. */
     @SimpleStepFunction(note = "pure: picks next action")
-    static Transition decide(@In SellDownBotState botState,
+    static Transition PRICE_CHANGED(@In SellDownBotState botState,
                              @In @Nullable BigDecimal lastPrice,
-                             @In Boolean holdUntilPoll,
+                             @In Boolean ordersStale,
 
-                             @StepRef(note = "finished, no open orders") Transition finish,
+                             @StepRef(note = "finished, no open orders") Transition FINISH,
 
-                             @StepRef(stepName = "cancelSells", note = "finished, sells to cancel") Transition cancelOnFinish,
-                             @StepRef(stepName = "cancelSells", note = "break-even due, sells to cancel") Transition cancelForBreakEven,
+                             @StepRef(stepName = "CANCEL_SELLS", note = "finished, sells to cancel") Transition cancelOnFinish,
+                             @StepRef(stepName = "CANCEL_SELLS", note = "break-even due, sells to cancel") Transition cancelForBreakEven,
 
-                             @StepRef(note = "break-even due, no sells open") Transition placeBuy,
+                             @StepRef(note = "break-even due, no sells open") Transition PLACE_BUY,
 
-                             @StepRef(note = "PENDING levels triggered") Transition placeSells,
+                             @StepRef(note = "PENDING levels triggered") Transition PLACE_SELLS,
 
-                             @StepRef(stepName = "awaitEvent", note = "cancels pending") Transition awaitCancels,
-                             @StepRef(stepName = "awaitEvent", note = "on hold until next poll") Transition awaitHold,
-                             @StepRef(stepName = "awaitEvent", note = "break-even buy open") Transition awaitBuyBack,
-                             @StepRef(stepName = "awaitEvent", note = "nothing triggered") Transition awaitPrice) {
+                             @StepRef(stepName = "ON_EVENT", note = "cancels pending") Transition awaitCancels,
+                             @StepRef(stepName = "ON_EVENT", note = "orders may be stale") Transition awaitOrderUpdate,
+                             @StepRef(stepName = "ON_EVENT", note = "break-even buy open") Transition awaitBuyBack,
+                             @StepRef(stepName = "ON_EVENT", note = "nothing triggered") Transition awaitPrice) {
         if (botState.isFinished()) {
             if (SellDownActions.openLevels(botState).isEmpty()) {
-                return finish;
+                return FINISH;
             }
             return SellDownActions.sellsToCancel(botState).isEmpty() ? awaitCancels : cancelOnFinish;
         }
-        if (holdUntilPoll) {
-            return awaitHold;
+        if (ordersStale) {
+            return awaitOrderUpdate;
         }
         if (SellDownActions.isBuyingBack(botState)) {
             return awaitBuyBack;
@@ -185,71 +185,75 @@ public class SellDownFlow {
             if (!SellDownActions.sellsToCancel(botState).isEmpty()) {
                 return cancelForBreakEven;
             }
-            // Cancels requested: wait for reconcile to see them closed
-            return SellDownActions.hasOpenSells(botState) ? awaitCancels : placeBuy;
+            // Cancels requested: wait for ORDERS_UPDATED to see them closed
+            return SellDownActions.hasOpenSells(botState) ? awaitCancels : PLACE_BUY;
         }
-        return SellDownActions.triggeredSells(botState, lastPrice).isEmpty() ? awaitPrice : placeSells;
+        return SellDownActions.triggeredSells(botState, lastPrice).isEmpty() ? awaitPrice : PLACE_SELLS;
     }
 
     /** Sells every triggered PENDING level; stops at the first failure. */
     @SimpleStepFunction(note = "exchange: sell triggered levels")
-    static Transition placeSells(@InOut InOutPrm<SellDownBotState> botState,
+    static Transition PLACE_SELLS(@InOut InOutPrm<SellDownBotState> botState,
                                  @In Consumer<SellDownBotState> botStatePersister,
                                  @In @Nullable BigDecimal lastPrice,
                                  @In BotExchange exchange,
                                  @In Clock timeStamper,
-                                 @Out(out = Output.OPTIONAL) OutPrm<Boolean> holdUntilPoll,
+                                 @Out(out = Output.OPTIONAL) OutPrm<Boolean> ordersStale,
 
-                                 @StepRef(note = "sells placed, or failed: hold") Transition decide) {
+                                 @StepRef(stepName = "PRICE_CHANGED", note = "sells placed") Transition sellsPlaced,
+                                 @StepRef(stepName = "PRICE_CHANGED", note = "sell failed: orders stale") Transition sellFailed) {
         SellDownBotState current = botState.getInValue();
         for (Level triggered : SellDownActions.triggeredSells(current, lastPrice)) {
             Outcome outcome = SellDownActions.sell(current, triggered, exchange, timeStamper.instant());
             current = outcome.state();
             if (outcome.failed()) {
-                holdUntilPoll.setOutValue(true);
-                break;
+                commit(botState, current, botStatePersister);
+                ordersStale.setOutValue(true);
+                return sellFailed;
             }
         }
         commit(botState, current, botStatePersister);
-        return decide;
+        return sellsPlaced;
     }
 
-    /** Asks the exchange to cancel every open sell not asked yet; reconcile sees them closed. */
+    /** Asks the exchange to cancel every open sell not asked yet; ORDERS_UPDATED sees them closed. */
     @SimpleStepFunction(note = "exchange: cancel open sells")
-    static Transition cancelSells(@InOut InOutPrm<SellDownBotState> botState,
+    static Transition CANCEL_SELLS(@InOut InOutPrm<SellDownBotState> botState,
                                   @In Consumer<SellDownBotState> botStatePersister,
                                   @In BotExchange exchange,
                                   @In Clock timeStamper,
-                                  @Out(out = Output.OPTIONAL) OutPrm<Boolean> holdUntilPoll,
+                                  @Out(out = Output.OPTIONAL) OutPrm<Boolean> ordersStale,
 
-                                  @StepRef(note = "cancels requested") Transition awaitEvent) {
+                                  @StepRef(note = "cancels requested") Transition ON_EVENT) {
         SellDownBotState current = botState.getInValue();
         for (Level selling : SellDownActions.sellsToCancel(current)) {
             Outcome outcome = SellDownActions.cancel(current, selling, exchange, timeStamper.instant());
             current = outcome.state();
             if (outcome.failed()) {
-                holdUntilPoll.setOutValue(true);
+                ordersStale.setOutValue(true);
             }
         }
         commit(botState, current, botStatePersister);
-        return awaitEvent;
+        return ON_EVENT;
     }
 
     /** Places the break-even buy of the latest SOLD level, at the break-even price as of now. */
     @SimpleStepFunction(note = "exchange: break-even buy")
-    static Transition placeBuy(@InOut InOutPrm<SellDownBotState> botState,
+    static Transition PLACE_BUY(@InOut InOutPrm<SellDownBotState> botState,
                                @In Consumer<SellDownBotState> botStatePersister,
                                @In BotExchange exchange,
                                @In Clock timeStamper,
-                               @Out(out = Output.OPTIONAL) OutPrm<Boolean> holdUntilPoll,
+                               @Out(out = Output.OPTIONAL) OutPrm<Boolean> ordersStale,
 
-                               @StepRef(note = "break-even buy placed, or failed: hold") Transition awaitEvent) {
+                               @StepRef(stepName = "ON_EVENT", note = "break-even buy placed") Transition buyPlaced,
+                               @StepRef(stepName = "ON_EVENT", note = "buy failed: orders stale") Transition buyFailed) {
         Outcome outcome = SellDownActions.buyBack(botState.getInValue(), exchange, timeStamper.instant());
         commit(botState, outcome.state(), botStatePersister);
         if (outcome.failed()) {
-            holdUntilPoll.setOutValue(true);
+            ordersStale.setOutValue(true);
+            return buyFailed;
         }
-        return awaitEvent;
+        return buyPlaced;
     }
 
     /**
@@ -258,28 +262,33 @@ public class SellDownFlow {
      */
     @SimpleStepFunction(note = "watches open orders, waits: command, price or order statuses")
     @SuppressWarnings("FutureReturnValueIgnored") // false positive on next().thenApply
-    static CompletableFuture<Transition> awaitEvent(
-            @EventBus FlowEventBus bus,
+    static CompletableFuture<Transition> ON_EVENT(
             @In SellDownBotState botState,
-            @In Pollable<BigDecimal> prices,
-            @In Pollable<Command> commands,
-            @In OrderStatuses orders,
+
+            @EventBus FlowEventBus bus,
 
             @InOut(out = Output.OPTIONAL) InOutPrm<CompletableFuture<List<Update<BigDecimal>>>> priceFuture,
-            @InOut(out = Output.OPTIONAL) InOutPrm<CompletableFuture<List<Update<Command>>>> commandFuture,
-            @InOut(out = Output.OPTIONAL) InOutPrm<CompletableFuture<List<Update<OrderStatuses.Snapshot>>>> orderFuture,
-
+            @In Pollable<BigDecimal> prices,
             @Out(out = Output.OPTIONAL) OutPrm<BigDecimal> lastPrice,
+
+            @InOut(out = Output.OPTIONAL) InOutPrm<CompletableFuture<List<Update<Command>>>> commandFuture,
+            @In Pollable<Command> commands,
             @Out(out = Output.OPTIONAL) OutPrm<List<Command>> pendingCommands,
+
+            @InOut(out = Output.OPTIONAL) InOutPrm<CompletableFuture<List<Update<OrderStatuses.Snapshot>>>> orderFuture,
+            @In OrderStatuses orders,
             @Out(out = Output.OPTIONAL) OutPrm<List<OrderStatuses.Snapshot>> pendingOrderSnapshots,
 
-            @StepRef(note = "commands") Transition applyCommands,
-            @StepRef(note = "price") Transition decide,
-            @StepRef(note = "order statuses") Transition reconcile,
+            @StepRef(note = "commands") Transition APPLY_COMMANDS,
+            @StepRef(note = "price") Transition PRICE_CHANGED,
+            @StepRef(note = "order statuses") Transition ORDERS_UPDATED,
             @Terminal(note = "Stop command") Transition stop,
             @Terminal(note = "input closed") Transition inputClosed) {
+        // why call orders.watch(...) here?
         orders.watch(SellDownActions.openOrderIds(botState));
+
         return bus.next().thenApply(fired -> {
+            // User command
             if (fired == commandFuture.getInValue()) {
                 List<Update<Command>> batch = commandFuture.getInValue().join();
                 if (batch.isEmpty()) {
@@ -290,8 +299,10 @@ public class SellDownFlow {
                 }
                 commandFuture.setOutValue(watch(bus, commands.poll(lastNo(batch))));
                 pendingCommands.setOutValue(batch.stream().map(Update::value).toList());
-                return applyCommands;
+                return APPLY_COMMANDS;
             }
+
+            // Price change
             if (fired == priceFuture.getInValue()) {
                 List<Update<BigDecimal>> batch = priceFuture.getInValue().join();
                 if (batch.isEmpty()) {
@@ -302,8 +313,10 @@ public class SellDownFlow {
                 if (latest.signum() > 0) {
                     lastPrice.setOutValue(latest);
                 }
-                return decide;
+                return PRICE_CHANGED;
             }
+
+            // Order status change
             if (fired == orderFuture.getInValue()) {
                 List<Update<OrderStatuses.Snapshot>> batch = orderFuture.getInValue().join();
                 if (batch.isEmpty()) {
@@ -311,7 +324,7 @@ public class SellDownFlow {
                 }
                 orderFuture.setOutValue(watch(bus, orders.poll(lastNo(batch))));
                 pendingOrderSnapshots.setOutValue(batch.stream().map(Update::value).toList());
-                return reconcile;
+                return ORDERS_UPDATED;
             }
             throw new IllegalStateException("Unexpected event: " + fired);
         });
@@ -319,14 +332,14 @@ public class SellDownFlow {
 
     /** Applies SetTrigger commands in order (a set one cancels an open break-even buy). */
     @SimpleStepFunction(note = "applies SetTrigger")
-    static Transition applyCommands(@InOut InOutPrm<SellDownBotState> botState,
+    static Transition APPLY_COMMANDS(@InOut InOutPrm<SellDownBotState> botState,
                                     @In Consumer<SellDownBotState> botStatePersister,
                                     @In List<Command> pendingCommands,
                                     @In BotExchange exchange,
                                     @In Clock timeStamper,
-                                    @Out(out = Output.OPTIONAL) OutPrm<Boolean> holdUntilPoll,
+                                    @Out(out = Output.OPTIONAL) OutPrm<Boolean> ordersStale,
 
-                                    @StepRef(note = "triggers set, open buy cancelled") Transition decide) {
+                                    @StepRef(note = "triggers set, open buy cancelled") Transition PRICE_CHANGED) {
         SellDownBotState current = botState.getInValue();
         for (Command command : pendingCommands) {
             if (command instanceof SetTrigger set && !current.isFinished()) {
@@ -337,18 +350,18 @@ public class SellDownFlow {
                     Outcome outcome = SellDownActions.cancel(current, buying, exchange, timeStamper.instant());
                     current = outcome.state();
                     if (outcome.failed()) {
-                        holdUntilPoll.setOutValue(true);
+                        ordersStale.setOutValue(true);
                     }
                 }
             }
         }
         commit(botState, current, botStatePersister);
-        return decide;
+        return PRICE_CHANGED;
     }
 
     /** Records FINISHED and ends the run. */
     @SimpleStepFunction(note = "records FINISHED")
-    static Transition finish(@InOut InOutPrm<SellDownBotState> botState,
+    static Transition FINISH(@InOut InOutPrm<SellDownBotState> botState,
                              @In Consumer<SellDownBotState> botStatePersister,
                              @In Clock timeStamper,
 
