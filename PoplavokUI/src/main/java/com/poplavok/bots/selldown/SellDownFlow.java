@@ -42,8 +42,9 @@ import java.util.function.Consumer;
  * actions are exchange calls made directly from the Steps (they block a Flower thread; deferred
  * for now).
  */
-// TODO: exchange calls block the host's shared scheduler: the action Steps (PLACE_SELLS, CANCEL_SELLS, PLACE_BUY,
-//  APPLY_COMMANDS) here, and OrderStatusPoller's getOrder rounds. Make them async or move them to their own executor.
+// TODO: exchange calls block threads: the action Steps (PLACE_SELLS, CANCEL_SELLS, PLACE_BUY, APPLY_COMMANDS) here
+//  block a shared FlowerService thread, and OrderStatusPoller's getOrder rounds block the host's scheduler. Make them
+//  async or move them to their own executor.
 @FlowType(firstStep = "INIT", note = "SellDown bot: sells levels as price falls, buys back at break-even")
 public class SellDownFlow {
     /** Sent to the Flow by {@link SellDownFlowBot}. */

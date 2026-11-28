@@ -1,7 +1,8 @@
 package com.poplavok.bots.selldown;
 
-import com.flower.engine.Flower;
+import com.flower.conf.FlowExec;
 import com.flower.eventbus.PushToPollAdapter;
+import com.poplavok.bots.FlowerService;
 import com.poplavok.data.bot.BotExchange;
 
 import javax.annotation.Nullable;
@@ -17,12 +18,13 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 /**
- * The {@link SellDownBotEngine} the bot tabs run: each start runs a {@link SellDownFlow} on its own Flower engine over
- * the host's scheduler, and talks to it through push-to-poll adapters (prices, commands) and an
- * {@link OrderStatusPoller}.
+ * The {@link SellDownBotEngine} the bot tabs run: each start runs a {@link SellDownFlow} on the shared
+ * {@link FlowerService}, and talks to it through push-to-poll adapters (prices, commands) and an
+ * {@link OrderStatusPoller}, which polls on the host's scheduler.
  * <p>
  * {@link #state()} and {@link #isRunning()} take no lock, so {@code onChange} may call them. {@link #stop()} waits
- * for the Flow to end, so nothing changes after it returns; it must not be called from the scheduler's thread.
+ * for the Flow to end, so nothing changes after it returns; it must not be called from a Flow thread (e.g. from
+ * {@code onChange}).
  */
 public class SellDownFlowBot implements SellDownBotEngine {
     private static final int COMMAND_CAPACITY = 64;
@@ -32,6 +34,7 @@ public class SellDownFlowBot implements SellDownBotEngine {
     /** Times recorded on events, errors and orders. */
     private final Clock timeStamper;
     private final Consumer<SellDownBotState> onChange;
+    private final FlowExec<SellDownFlow> flowExec;
     /** Guards start, stop and changes made while not running. */
     private final Object lifecycle = new Object();
     private volatile SellDownBotState botState;
@@ -47,10 +50,17 @@ public class SellDownFlowBot implements SellDownBotEngine {
 
     public SellDownFlowBot(SellDownBotState botState, BotExchange exchange, Clock timeStamper,
                            Consumer<SellDownBotState> onChange) {
+        this(botState, exchange, timeStamper, onChange, FlowerService.flowExec(SellDownFlow.class));
+    }
+
+    /** Runs the Flow on {@code flowExec} instead of the shared {@link FlowerService} (e.g. on a test's scheduler). */
+    public SellDownFlowBot(SellDownBotState botState, BotExchange exchange, Clock timeStamper,
+                           Consumer<SellDownBotState> onChange, FlowExec<SellDownFlow> flowExec) {
         this.botState = botState;
         this.exchange = exchange;
         this.timeStamper = timeStamper;
         this.onChange = onChange;
+        this.flowExec = flowExec;
     }
 
     @Override
@@ -85,15 +95,12 @@ public class SellDownFlowBot implements SellDownBotEngine {
                     prices::accept);
             CompletableFuture<SellDownFlow> flowFuture;
             try {
-                Flower flower = new Flower(scheduler);
-                flower.registerFlow(SellDownFlow.class);
-                flower.initialize();
                 SellDownFlow flow = new SellDownFlow(botState, exchange, timeStamper, prices, commands, orders,
                         this::changed);
                 running = true;
                 Run started = new Run(commands, orders, new CompletableFuture<>());
                 run = started;
-                flowFuture = flower.getFlowExec(SellDownFlow.class).runFlow(flow).getFuture();
+                flowFuture = flowExec.runFlow(flow).getFuture();
                 orders.start(pollMillis);
                 CompletableFuture<?> unused = flowFuture.whenComplete((ended, error) -> {
                     subscription.close();

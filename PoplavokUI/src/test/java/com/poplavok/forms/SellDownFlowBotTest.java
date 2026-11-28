@@ -1,5 +1,8 @@
 package com.poplavok.forms;
 
+import com.flower.conf.FlowExec;
+import com.flower.engine.Flower;
+import com.poplavok.bots.selldown.SellDownFlow;
 import com.poplavok.bots.selldown.SellDownFlowBot;
 import com.poplavok.bots.selldown.SellDownBotState;
 import com.poplavok.data.bot.BotExchange;
@@ -109,6 +112,8 @@ class SellDownFlowBotTest {
     final FakeExchange exchange = new FakeExchange();
     final List<SellDownBotState> saved = new CopyOnWriteArrayList<>();
     final ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1);
+    /** Flows run on {@link #scheduler} too, so {@link #settle()} waits for them. */
+    final FlowExec<SellDownFlow> flows = flowsOn(scheduler);
     /** How each started bot gets a price: through the exchange it runs on. */
     final IdentityHashMap<SellDownFlowBot, Consumer<BigDecimal>> prices = new IdentityHashMap<>();
 
@@ -116,6 +121,13 @@ class SellDownFlowBotTest {
     void tearDown() {
         prices.keySet().forEach(SellDownFlowBot::stop);
         scheduler.shutdownNow();
+    }
+
+    static FlowExec<SellDownFlow> flowsOn(ScheduledThreadPoolExecutor scheduler) {
+        Flower flower = new Flower(scheduler);
+        flower.registerFlow(SellDownFlow.class);
+        flower.initialize();
+        return flower.getFlowExec(SellDownFlow.class);
     }
 
     static SellDownBotState.LevelPlan level(int n, String sell, String trigger) {
@@ -136,7 +148,7 @@ class SellDownFlowBotTest {
     /** A bot on the fake exchange, already bound to it (so no BOUND event), started and settled. */
     SellDownFlowBot bot(SellDownBotState state) {
         return started(new SellDownFlowBot(state.withExchangeName(exchange.exchangeName()), exchange, CLOCK,
-                saved::add), price -> {
+                saved::add, flows), price -> {
                     BotExchange.PriceListener listener = exchange.priceListener;
                     if (listener != null) {
                         listener.onPrice(price);
@@ -147,7 +159,7 @@ class SellDownFlowBotTest {
     /** A bot on a simulated exchange, already bound to it, started and settled. */
     SellDownFlowBot simBot(com.poplavok.data.bot.SimulatedExchange sim, SellDownBotState state) {
         return started(new SellDownFlowBot(state.withExchangeName(sim.exchangeName()), sim, Clock.systemUTC(),
-                saved::add), sim::setPrice);
+                saved::add, flows), sim::setPrice);
     }
 
     SellDownFlowBot started(SellDownFlowBot bot, Consumer<BigDecimal> priceSource) {
