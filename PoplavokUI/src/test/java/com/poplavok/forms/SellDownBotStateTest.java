@@ -50,8 +50,8 @@ class SellDownBotStateTest {
         assertEquals(1, frozen.number());
         assertEquals(0, new BigDecimal(frozen.sellPrice()).compareTo(first.sellPrice()));
         assertEquals(0, new BigDecimal(frozen.baseToSell()).compareTo(first.baseSold()));
-        assertNull(frozen.breakEvenPrice());
-        assertNotNull(state.plan(state.levels().get(1)).breakEvenPrice());
+        assertNull(frozen.recommendedBreakEvenPrice());
+        assertNotNull(state.plan(state.levels().get(1)).recommendedBreakEvenPrice());
         state.levels().forEach(level -> assertEquals(SellDownBotState.Status.PENDING, level.status()));
         assertEquals(List.of(new SellDownBotState.Event("2026-11-15T21:00:00Z", SellDownBotState.EventType.CREATED,
                 null, "44.79", null, null, null, plan.levels().size() + " level(s)")), state.history());

@@ -375,9 +375,9 @@ public class SellDownBotTab extends VBox {
         table.getColumns().add(column("Sell trigger price", level -> amount(plan(level).sellTriggerPrice())));
         table.getColumns().add(column("BASE to sell", level -> amount(plan(level).baseToSell())));
         table.getColumns().add(column("Expected QUOTE", level -> amount(plan(level).expectedQuote())));
-        table.getColumns().add(column("Planned break-even price", level -> amount(plan(level).breakEvenPrice())));
+        table.getColumns().add(column("Planned break-even price", level -> amount(plan(level).recommendedBreakEvenPrice())));
         table.getColumns().add(column("Planned break-even trigger",
-                level -> amount(plan(level).breakEvenTriggerPrice())));
+                level -> amount(plan(level).recommendedBreakEvenTriggerPrice())));
         TableColumn<SellDownBotState.Level, String> breakEvenColumn = column("Break-even now", this::breakEvenCell);
         breakEvenColumn.setCellFactory(column -> new TableCell<>() {
             @Override

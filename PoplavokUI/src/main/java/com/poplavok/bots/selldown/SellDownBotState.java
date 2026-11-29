@@ -74,7 +74,8 @@ public record SellDownBotState(Definition definition, List<Level> levels, List<E
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record LevelPlan(int number, String targetRatio, String sellPrice, String sellTriggerPrice,
                             String baseToSell, String expectedQuote,
-                            @Nullable String breakEvenPrice, @Nullable String breakEvenTriggerPrice) {
+                            @Nullable String recommendedBreakEvenPrice,
+                            @Nullable String recommendedBreakEvenTriggerPrice) {
     }
 
     /** The definition's plan for {@code level}. */
@@ -396,7 +397,7 @@ public record SellDownBotState(Definition definition, List<Level> levels, List<E
         }
         int number = latest.number();
         LevelPlan plan = plan(latest);
-        if (plan.breakEvenPrice() == null || plan.breakEvenTriggerPrice() == null) {
+        if (plan.recommendedBreakEvenPrice() == null || plan.recommendedBreakEvenTriggerPrice() == null) {
             return null;
         }
         Holdings bought = new Holdings(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
@@ -407,8 +408,8 @@ public record SellDownBotState(Definition definition, List<Level> levels, List<E
         }
         BigDecimal base = soldBase(number - 1).add(soldBase(number)).subtract(bought.base());
         BigDecimal quote = sold(number - 1).quote().add(sold(number).quote()).add(bought.quote());
-        BigDecimal autoPrice = new BigDecimal(plan.breakEvenPrice());
-        BigDecimal autoTrigger = new BigDecimal(plan.breakEvenTriggerPrice());
+        BigDecimal autoPrice = new BigDecimal(plan.recommendedBreakEvenPrice());
+        BigDecimal autoTrigger = new BigDecimal(plan.recommendedBreakEvenTriggerPrice());
         BigDecimal autoGain = size(quote, autoPrice).subtract(base);
         String unavailable = null;
         if (autoGain.signum() < 0) {
