@@ -419,7 +419,8 @@ public class SellDownApproximatorTab extends VBox {
 
     /**
      * Loads debt, BASE and QUOTE from the selected pair's KuCoin isolated margin account (loaded API key), and the
-     * last price unless it's streamed, in a progress dialog; fills them in on OK.
+     * last price unless it's streamed, in a progress dialog; after confirmation, fills them in on OK and clears the
+     * previous calculation.
      */
     @FXML
     public void loadFromKucoin(ActionEvent event) {
@@ -437,8 +438,17 @@ public class SellDownApproximatorTab extends VBox {
                     ButtonType.OK).showAndWait();
             return;
         }
-        KucoinApiClient client = new KucoinApiClient(provider, settings.getProxy());
         boolean loadPrice = !picker.isStreamSelected();
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                "Debt, BASE and QUOTE" + (loadPrice ? " and the price" : "") + " will be replaced with the "
+                        + symbol + " KuCoin isolated margin account values, and the current calculation will be "
+                        + "cleared. Continue?",
+                ButtonType.OK, ButtonType.CANCEL);
+        confirm.setHeaderText("Load from KuCoin account");
+        if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) {
+            return;
+        }
+        KucoinApiClient client = new KucoinApiClient(provider, settings.getProxy());
         AtomicReference<LoadedAccount> loaded = new AtomicReference<>();
         ModalWindow.showModal(event,
                 stage -> new ProgressForm(stage, () -> applyLoaded(symbol, loaded.get()),
@@ -474,6 +484,7 @@ public class SellDownApproximatorTab extends VBox {
         if (loaded == null) {
             return;
         }
+        clearCalculation();
         setText(debtTextField, loaded.values().debt().stripTrailingZeros().toPlainString());
         setText(baseTextField, loaded.values().base().stripTrailingZeros().toPlainString());
         setText(quoteTextField, loaded.values().quote().stripTrailingZeros().toPlainString());
@@ -586,15 +597,21 @@ public class SellDownApproximatorTab extends VBox {
         return liq != null && liq.compareTo(level.sellPrice()) >= 0;
     }
 
+    void clearCalculation() {
+        checkNotNull(levelsTable).getItems().clear();
+        checkNotNull(levelsTextField).setText("");
+        checkNotNull(summaryLabel).setText("");
+        checkNotNull(startStateLabel).setText("");
+        lastParams = null;
+        lastPlan = null;
+    }
+
     @FXML
     public void calculate() {
         TableView<SellDownPlanner.Level> table = checkNotNull(levelsTable);
         Label summary = checkNotNull(summaryLabel);
         Label startState = checkNotNull(startStateLabel);
-        table.getItems().clear();
-        checkNotNull(levelsTextField).setText("");
-        lastParams = null;
-        lastPlan = null;
+        clearCalculation();
         try {
             SellDownPlanner.Params params = new SellDownPlanner.Params(
                     parse(checkNotNull(tickerPricePicker).priceTextField()), parse(debtTextField), parse(baseTextField), parse(quoteTextField),
