@@ -67,7 +67,13 @@ public final class SellDownPlanner {
     /**
      * Plans with as many levels as possible (up to {@link #MAX_AUTO_LEVELS}) such that every chunk's sell price is
      * at least 2 x fill buffer (relative) above the next chunk's sell price, and every break-even trigger price is above
-     * its level's sell price (outside that level's fill buffer range). {@code p.levels()} is ignored.
+     * its level's sell range (outside that level's fill buffer range). {@code p.levels()} is ignored.
+     * <p>
+     * Tries n = MAX..2 and keeps the first plan that passes both checks. Fewer levels mean wider target ratio steps,
+     * so level 2 lands further below level 1. A start ratio below the current ratio can therefore yield fewer levels
+     * than starting at the current ratio: levels already passed sell immediately at the same price (failing the spacing
+     * check), and the even grid can put level 2 just above the current ratio, too close to level 1 for its break-even
+     * to clear (failing the averaging check). Only widening the step fixes both.
      */
     public static Plan planAutoLevels(Params p) {
         for (int n = MAX_AUTO_LEVELS; n > 1; n--) {

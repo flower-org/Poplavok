@@ -1,5 +1,12 @@
 package com.poplavok.forms;
 
+import com.poplavok.api.kucoin.KucoinApiClient;
+import com.poplavok.api.kucoin.auth.KucoinCredentialsProvider;
+import com.flower.fxutils.ModalWindow;
+import com.flower.fxutils.ProgressCallback;
+import com.flower.fxutils.ProgressForm;
+import com.poplavok.api.kucoin.model.response.IsolatedMarginAccountInfo;
+import com.poplavok.api.kucoin.model.response.MarketTickerResponse;
 import com.poplavok.bots.selldown.SellDownBotState;
 import com.poplavok.data.model.MarketTicker;
 import com.poplavok.data.utils.LiquidationCalculator;
@@ -8,6 +15,7 @@ import javafx.beans.binding.Bindings;
 import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
+import javafx.event.ActionEvent;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.control.Alert;
@@ -22,6 +30,7 @@ import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
+import javafx.stage.StageStyle;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,6 +40,9 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
@@ -395,6 +407,105 @@ public class SellDownApproximatorTab extends VBox {
             LOGGER.error("Failed to load approximation from {}", file, e);
             new Alert(Alert.AlertType.ERROR, "Failed to load approximation: " + e, ButtonType.OK).showAndWait();
         }
+    }
+
+    /** A long's isolated margin account: debt in QUOTE, BASE and QUOTE held (including amounts in open orders). */
+    record AccountValues(BigDecimal debt, BigDecimal base, BigDecimal quote) {
+    }
+
+    /** Loaded account values and, unless the price is streamed, the pair's last price. */
+    record LoadedAccount(AccountValues values, @Nullable BigDecimal price) {
+    }
+
+    /**
+     * Loads debt, BASE and QUOTE from the selected pair's KuCoin isolated margin account (loaded API key), and the
+     * last price unless it's streamed, in a progress dialog; fills them in on OK.
+     */
+    @FXML
+    public void loadFromKucoin(ActionEvent event) {
+        TickerPricePicker picker = checkNotNull(tickerPricePicker);
+        String symbol = picker.selectedSymbol();
+        if (symbol == null) {
+            new Alert(Alert.AlertType.WARNING, "Select a pair first.", ButtonType.OK).showAndWait();
+            return;
+        }
+        MainForm mainForm = MainForm.getInstance();
+        ApiSettingsDialog settings = mainForm == null ? null : mainForm.getApiSettingsDialog();
+        KucoinCredentialsProvider provider = settings == null ? null : settings.getCredentialsProvider();
+        if (settings == null || provider == null) {
+            new Alert(Alert.AlertType.WARNING, "Load KuCoin API credentials first (API Settings → Done).",
+                    ButtonType.OK).showAndWait();
+            return;
+        }
+        KucoinApiClient client = new KucoinApiClient(provider, settings.getProxy());
+        boolean loadPrice = !picker.isStreamSelected();
+        AtomicReference<LoadedAccount> loaded = new AtomicReference<>();
+        ModalWindow.showModal(event,
+                stage -> new ProgressForm(stage, () -> applyLoaded(symbol, loaded.get()),
+                        progress -> loaded.set(loadAccount(client, symbol, loadPrice, progress))),
+                "Load from KuCoin account", StageStyle.UNDECORATED);
+    }
+
+    /** Runs in the progress dialog's thread; reports errors in the dialog and returns null. */
+    static @Nullable LoadedAccount loadAccount(KucoinApiClient client, String symbol, boolean loadPrice,
+                                               ProgressCallback progress) {
+        try {
+            progress.updateProgress("Loading KuCoin isolated margin account " + symbol, 0.1, false);
+            AccountValues values = accountValues(client.getIsolatedMarginAccountInfo(null), symbol);
+            BigDecimal price = null;
+            if (loadPrice) {
+                progress.updateProgress("Loading " + symbol + " price", 0.6, false);
+                List<MarketTickerResponse> tickers = client.getAllTickers().ticker();
+                price = (tickers == null ? List.<MarketTickerResponse>of() : tickers).stream()
+                        .filter(ticker -> symbol.equals(ticker.symbol())).map(MarketTickerResponse::last)
+                        .filter(Objects::nonNull).findFirst()
+                        .orElseThrow(() -> new IllegalStateException("No KuCoin price for " + symbol));
+            }
+            progress.updateProgress("Loaded KuCoin isolated margin account " + symbol, 1.0, true);
+            return new LoadedAccount(values, price);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.error("Failed to load KuCoin isolated margin account {}", symbol, e);
+            progress.updateProgress(String.format("Retrieval Error: %s", e), 1.0, true);
+            return null;
+        }
+    }
+
+    void applyLoaded(String symbol, @Nullable LoadedAccount loaded) {
+        if (loaded == null) {
+            return;
+        }
+        setText(debtTextField, loaded.values().debt().stripTrailingZeros().toPlainString());
+        setText(baseTextField, loaded.values().base().stripTrailingZeros().toPlainString());
+        setText(quoteTextField, loaded.values().quote().stripTrailingZeros().toPlainString());
+        BigDecimal price = loaded.price();
+        if (price != null) {
+            checkNotNull(tickerPricePicker).selectFixedPrice(symbol, price.stripTrailingZeros().toPlainString());
+        }
+    }
+
+    /**
+     * {@code symbol}'s account in {@code info}. Debt is the QUOTE liability (assumed to include accrued interest);
+     * BASE and QUOTE are total balances. Throws if there is no such account or it borrowed BASE (a short).
+     */
+    static AccountValues accountValues(IsolatedMarginAccountInfo info, String symbol) {
+        IsolatedMarginAccountInfo.Asset asset = info.assets() == null ? null : info.assets().stream()
+                .filter(candidate -> symbol.equals(candidate.symbol())).findFirst().orElse(null);
+        IsolatedMarginAccountInfo.Asset.AssetDetail base = asset == null ? null : asset.baseAsset();
+        IsolatedMarginAccountInfo.Asset.AssetDetail quote = asset == null ? null : asset.quoteAsset();
+        if (base == null || quote == null) {
+            throw new IllegalStateException("No isolated margin account for " + symbol);
+        }
+        BigDecimal baseDebt = orZero(base.liability());
+        if (baseDebt.signum() > 0) {
+            throw new IllegalStateException(symbol + " owes " + baseDebt.stripTrailingZeros().toPlainString() + " "
+                    + base.currency() + "; only longs (debt in " + quote.currency() + ") are supported");
+        }
+        return new AccountValues(orZero(quote.liability()), orZero(base.totalBalance()),
+                orZero(quote.totalBalance()));
+    }
+
+    static BigDecimal orZero(@Nullable BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
     }
 
     /** Saves the last calculated plan as a sell-down bot definition (.bot). */
