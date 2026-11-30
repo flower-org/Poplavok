@@ -161,6 +161,7 @@ public class ApiSettingsDialog extends VBox {
             if (getScene() != null && getScene().getWindow() != null) {
                 getScene().getWindow().hide();
             }
+            JavaFxUtils.showMessage("API settings loaded successfully.");
         } catch (Exception e) {
             LOGGER.error("Error creating credentials provider", e);
             JavaFxUtils.showErrorMessage("Error creating credentials provider: " + e.getMessage());
