@@ -13,3 +13,6 @@
 [submodule "flower"]
 	path = flower
 	url = https://github.com/flower-org/flower
+[submodule "flower-persistence"]
+	path = flower-persistence
+	url = https://github.com/flower-org/flower-persistence
