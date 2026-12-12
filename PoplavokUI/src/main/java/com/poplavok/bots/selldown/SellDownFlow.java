@@ -1,6 +1,7 @@
 package com.poplavok.bots.selldown;
 
 import com.flower.anno.flow.FlowType;
+import com.flower.anno.flow.Init;
 import com.flower.anno.flow.State;
 import com.flower.anno.functions.SimpleStepFunction;
 import com.flower.anno.params.common.EventBus;
@@ -69,11 +70,11 @@ public class SellDownFlow {
 
     @State final Pollable<Command> commands;
     @State @Nullable CompletableFuture<List<Update<Command>>> commandFuture;
-    @State(initialized = true) List<Command> pendingCommands = List.of();
+    @State(init = Init.INITIALIZED) List<Command> pendingCommands = List.of();
 
     @State final OrderStatuses orders;
     @State @Nullable CompletableFuture<List<Update<OrderStatuses.Snapshot>>> orderFuture;
-    @State(initialized = true) List<OrderStatuses.Snapshot> pendingOrderSnapshots = List.of();
+    @State(init = Init.INITIALIZED) List<OrderStatuses.Snapshot> pendingOrderSnapshots = List.of();
 
     /**
      * While true, {@code PRICE_CHANGED} places no new sells or buys and just waits; it acts again once it knows which
@@ -89,7 +90,7 @@ public class SellDownFlow {
 
     /** Gets the state each time a Step changes it (see {@link #commit}). */
     @State final Consumer<SellDownBotState> botStatePersister;
-    @State(initialized = true) SellDownBotState botState;
+    @State(init = Init.INITIALIZED) SellDownBotState botState;
 
     SellDownFlow(SellDownBotState botState, BotExchange exchange, Clock timeStamper, Pollable<BigDecimal> prices,
                  Pollable<Command> commands, OrderStatuses orders, Consumer<SellDownBotState> botStatePersister) {
