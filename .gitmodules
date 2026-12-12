@@ -16,3 +16,6 @@
 [submodule "flower-persistence"]
 	path = flower-persistence
 	url = https://github.com/flower-org/flower-persistence
+[submodule "Ephemra"]
+	path = Ephemra
+	url = https://github.com/flower-org/Ephemra
