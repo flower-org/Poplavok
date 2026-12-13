@@ -19,3 +19,6 @@
 [submodule "Ephemra"]
 	path = Ephemra
 	url = https://github.com/flower-org/Ephemra
+[submodule "flower-cluster"]
+	path = flower-cluster
+	url = https://github.com/flower-org/flower-cluster.git
