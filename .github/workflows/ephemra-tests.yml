@@ -1,0 +1,216 @@
+name: Ephemra tests
+
+# Runs Ephemra's tests against real databases. MySqlEphemraStoreIT skips itself without one, so each job checks
+# the JUnit results afterwards and fails if any test was skipped, other than those the job doesn't cover. Both jobs
+# also require the EPH-22 timeout tests by name: they depend on Vert.x internals (PhysicalConnections).
+
+on:
+  push:
+    paths:
+      - 'Ephemra'
+      - 'flower'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - '.github/workflows/ephemra-tests.yml'
+      - '.github/scripts/check-ephemra-tests.py'
+  pull_request:
+    paths:
+      - 'Ephemra'
+      - 'flower'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - '.github/workflows/ephemra-tests.yml'
+      - '.github/scripts/check-ephemra-tests.py'
+  schedule:
+    # Nightly, for the Galera job
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # A throwaway password for the CI's own database containers
+  DB_PASSWORD: ephemra-ci
+
+jobs:
+  mariadb:
+    name: MariaDB 11.4
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          # Services can't read the env context: keep in step with DB_PASSWORD
+          MARIADB_ROOT_PASSWORD: ephemra-ci
+          MARIADB_DATABASE: ephemra
+          MARIADB_USER: ephemra
+          MARIADB_PASSWORD: ephemra-ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14'
+
+      # The race tests read information_schema.INNODB_TRX, which needs PROCESS; the tests assume strict SQL mode
+      - name: Prepare the database
+        run: |
+          db() { docker exec ${{ job.services.mariadb.id }} mariadb -uroot -p"$DB_PASSWORD" -N -e "$1"; }
+          db "GRANT PROCESS ON *.* TO 'ephemra'@'%'"
+          mode=$(db "SELECT @@GLOBAL.sql_mode")
+          echo "sql_mode: $mode"
+          case "$mode" in *STRICT_TRANS_TABLES*) ;; *) echo "::error::sql_mode isn't strict"; exit 1 ;; esac
+
+      - name: Test
+        env:
+          EPHEMRA_MYSQL_HOST: 127.0.0.1
+          EPHEMRA_MYSQL_PORT: 3306
+          EPHEMRA_MYSQL_DATABASE: ephemra
+          EPHEMRA_MYSQL_USER: ephemra
+          EPHEMRA_MYSQL_PASSWORD: ${{ env.DB_PASSWORD }}
+        run: gradle :Ephemra:test
+
+      - name: Check that the database tests ran
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 .github/scripts/check-ephemra-tests.py Ephemra/build/test-results/test
+          --require MySqlEphemraStoreIT
+          --require MySqlEphemraStoreIT.aTimedOutHookCommitsNothingLater
+          --require MySqlEphemraStoreIT.aTimedOutHookCantWriteIntoTheNextBorrowersTransaction
+          --require MySqlEphemraStoreIT.aConnectionThatCantBeClosedStaysOutOfThePool
+          --allow-skip "EPHEMRA_GALERA_HOST_2 not set"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ephemra-test-results-mariadb
+          path: Ephemra/build/test-results/test
+
+  galera:
+    name: MariaDB 11.4 Galera, two members
+    # Slower to set up: nightly and on demand only
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14'
+
+      - name: Start a two-member Galera cluster
+        run: |
+          docker network create galera
+          start() {
+            name=$1 port=$2; shift 2
+            docker run -d --name "$name" --hostname "$name" --network galera -p "$port:3306" \
+              -e MARIADB_ROOT_PASSWORD="$DB_PASSWORD" \
+              -e MARIADB_DATABASE=ephemra -e MARIADB_USER=ephemra -e MARIADB_PASSWORD="$DB_PASSWORD" \
+              mariadb:11.4 \
+              --wsrep_on=ON --wsrep_provider=/usr/lib/galera/libgalera_smm.so \
+              --wsrep_cluster_name=ephemra --wsrep_cluster_address=gcomm://galera1,galera2 \
+              --wsrep_node_name="$name" --wsrep_node_address="$name" \
+              --wsrep_sst_method=mariabackup --wsrep_sst_auth="root:$DB_PASSWORD" \
+              --binlog_format=ROW --innodb_autoinc_lock_mode=2 "$@"
+          }
+          sql() { docker exec "$1" mariadb -uroot -p"$DB_PASSWORD" -N -e "$2" 2>/dev/null; }
+          # Ready once every given member is in a primary cluster of the given size, synced, and accepting queries: a
+          # member counts towards the size before it has finished its state transfer
+          status() {
+            sql "$1" "SHOW GLOBAL STATUS WHERE Variable_name IN ('wsrep_cluster_size', 'wsrep_cluster_status',
+              'wsrep_local_state_comment', 'wsrep_ready')" | sort | tr '\t\n' '= '
+          }
+          wait_for() {
+            size=$1; shift
+            want="wsrep_cluster_size=$size wsrep_cluster_status=Primary wsrep_local_state_comment=Synced wsrep_ready=ON "
+            for _ in $(seq 150); do
+              ready=1
+              for member in "$@"; do
+                [ "$(status "$member")" = "$want" ] || ready=0
+              done
+              [ $ready = 1 ] && return 0
+              sleep 2
+            done
+            for member in "$@"; do
+              echo "$member: $(status "$member")"
+              docker logs "$member" 2>&1 | tail -100
+            done
+            return 1
+          }
+          start galera1 3306 --wsrep-new-cluster
+          wait_for 1 galera1
+          start galera2 3307
+          wait_for 2 galera1 galera2
+          # Users and grants replicate to the other member
+          sql galera1 "GRANT PROCESS ON *.* TO 'ephemra'@'%'"
+          for member in galera1 galera2; do
+            echo "$member: $(sql $member "SELECT @@GLOBAL.sql_mode")"
+          done
+
+      - name: Test
+        env:
+          EPHEMRA_MYSQL_HOST: 127.0.0.1
+          EPHEMRA_MYSQL_PORT: 3306
+          EPHEMRA_GALERA_HOST_2: 127.0.0.1
+          EPHEMRA_GALERA_PORT_2: 3307
+          EPHEMRA_MYSQL_DATABASE: ephemra
+          EPHEMRA_MYSQL_USER: ephemra
+          EPHEMRA_MYSQL_PASSWORD: ${{ env.DB_PASSWORD }}
+        run: gradle :Ephemra:test
+
+      # On Galera nothing may be skipped, and the cross-member races must have run and passed: a test that's gone
+      # isn't a skipped one
+      - name: Check that the database tests ran
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 .github/scripts/check-ephemra-tests.py Ephemra/build/test-results/test
+          --require MySqlEphemraStoreIT
+          --require MySqlEphemraStoreIT.onGaleraConcurrentMembershipChangesConflictAndSettle
+          --require MySqlEphemraStoreIT.onGaleraFencedAcquisitionAndDeleteConflictAndSettle
+          --require MySqlEphemraStoreIT.aTimedOutHookCommitsNothingLater
+          --require MySqlEphemraStoreIT.aTimedOutHookCantWriteIntoTheNextBorrowersTransaction
+          --require MySqlEphemraStoreIT.aConnectionThatCantBeClosedStaysOutOfThePool
+
+      - name: Member logs
+        if: ${{ failure() }}
+        run: |
+          for member in galera1 galera2; do echo "== $member"; docker logs "$member" 2>&1 | tail -200; done
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ephemra-test-results-galera
+          path: Ephemra/build/test-results/test
