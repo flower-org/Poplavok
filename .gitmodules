@@ -25,3 +25,6 @@
 [submodule "F-Locker"]
 	path = F-Locker
 	url = https://github.com/flower-org/F-Locker.git
+[submodule "flower-persistence-mysql"]
+	path = flower-persistence-mysql
+	url = https://github.com/flower-org/flower-persistence-mysql.git

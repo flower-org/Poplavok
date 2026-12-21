@@ -10,6 +10,7 @@ include 'MultiCoinChartsServer'
 include 'flower'
 include 'flower-cluster'
 include 'flower-persistence'
+include 'flower-persistence-mysql'
 // F-Locker is a build of its own; its projects keep their names, as FLockerMySql depends on ':FLockerCore'
 include 'FLockerCore'
 project(':FLockerCore').projectDir = file('F-Locker/FLockerCore')
