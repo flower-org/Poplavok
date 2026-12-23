@@ -28,3 +28,6 @@
 [submodule "flower-persistence-mysql"]
 	path = flower-persistence-mysql
 	url = https://github.com/flower-org/flower-persistence-mysql.git
+[submodule "flower-mysql-transactions"]
+	path = flower-mysql-transactions
+	url = https://github.com/flower-org/flower-mysql-transactions
