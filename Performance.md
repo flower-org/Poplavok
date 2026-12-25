@@ -36,6 +36,21 @@ component during a separate trial. Treat these as reasons to repeat the measurem
 host. **Database saturation remains unproven.** The disjoint-picker test and controlled pool
 sweep below are still open.
 
+## Findings so far
+
+**25 December 2026: randomized order and conditional acquisition.** Details and every trial are in the
+[comparison](flower-cluster/docs/benchmark-comparison.md#randomized-order-and-conditional-acquisition-25-december-2026).
+
+| Change | Observed | Decision |
+|---|---|---|
+| Try each page's candidates in random order | With 2,000 Flows, attempts didn't fall (3.7 per win against 3.6), lock waits rose, and throughput moved both ways between trials. One short pair favoured it. The thundering herd hypothesis isn't supported. | Revise: measure the conditional UPDATE without it, and revert it if it still shows no benefit. It also relaxes due order within a page. |
+| Lock a Flow with one conditional `UPDATE` | Total lock wait fell by about 80% or more against shuffle alone, at 20 and at 182 connections, and acquisition transactions got shorter. Throughput rose by 46% and 7% in two pairs at 20 connections, and not measurably at 182. | Adopt: less database work for the same guarantees. Its throughput gain needs more trials. |
+
+**Where the wait went:** at 182 connections, removing most of the lock wait left throughput where it was, so
+row locks weren't limiting it there. Save transactions still took longer than at 20 connections. The next
+experiments are the pool sweep and the cap on in-flight acquisitions (section 3, step 3), with 2,000 Flows
+on a quiet host.
+
 ## 1. Make every run diagnosable
 
 Keep the existing observer APIs and safety checks. Build the following additions around the
