@@ -91,7 +91,7 @@ The switches in this section are proposed. The example in section 4 uses only ex
 |---|---|---|
 | Prepared-statement cache | Benchmark connection options, off by default. Apply consistently to picker pools and record cache size. | Compare prepares per execute, command volume, throughput and p99 with the same pool sizes. Exercise eviction and reconnects. Flower applications configure their own pools. Publish tuning advice. |
 | Disjoint Flow-key ranges | Package-private diagnostic for the benchmark. Default to the shared candidate set. | Cover every key exactly once, check the query plan and confirm that competing acquisitions disappear. Keep static partitioning out of the public API. |
-| In-flight acquisitions per picker | Experimental limit independent of page size and `maxRunning`. Default to no additional limit. | Track peak in-flight transactions across pages. Refill slots as attempts settle, including failures. Consider a public builder option only after a repeatable gain. |
+| In-flight acquisitions per picker | Experimental limit independent of page size and `maxRunning`. Default to no additional limit. | Track peak in-flight transactions across pages. Refill slots as attempts settle, including failures. Available as `maxConcurrentAcquisitions(n)`, and `FLOWER_BENCHMARK_ACQUISITION_CONCURRENCY` for the benchmark; change the default only after a repeatable gain. |
 
 ### Run environment and independent measurements (Codex)
 
@@ -183,6 +183,58 @@ to estimate average concurrent waiters.
    Increase arrivals in steps through saturation. Hold each load long enough to observe several
    membership cycles and GC activity. Find the highest rate at which backlog and oldest-due age
    stay bounded. Soak the candidate configuration and exercise shutdown, crash and recovery under load.
+
+### Refreshing stale candidates (proposal, not implemented)
+
+With a limit on concurrent acquisitions, a page's candidates wait for their turn, and other executors take some
+meanwhile. Trying those costs a transaction each and wins nothing. Reading candidates again lets the database
+leave out the Flows already owned.
+
+**Try the page size first: it needs no code.** With a limit, the next page is read only once the last is used
+up, so no candidate waits behind more than one page of others. A page size of 5 to 10 already refreshes after that
+many attempts. Its cost is that it also narrows the shuffle: executors choose among 5 to 10 Flows rather than 100,
+and collide more.
+
+If small pages help but the narrow shuffle then hurts, add `refreshCandidatesAfter(k)`: read a large page, shuffle
+it, try `k` of its candidates, drop the rest and read again. That sets the choice and the staleness separately.
+
+| Where to read from again | For | Against |
+|---|---|---|
+| The start of the last page (recommended) | Candidates dropped are read again, less those taken since. The cursor still moves on once a page has nothing left to try, so skipped Flows can't hide later ones. | Reads some rows twice. |
+| The very first page | Strictest due order, and sees Flows released since. | Flows skipped here (deferred, reserved) fill the page again: it needs a cursor anyway. |
+| Only recheck the rest of the page, by key | Cheapest read: primary keys only. | Finds no new candidates, and is itself out of date by the next attempt. |
+
+- **Its cost** is the candidate query. It sorts every due Flow by a computed due time, so it gets slower with the
+  backlog, and a small `k` runs it often. Measure its latency and rows examined, not only the losses it saves.
+- **Lost Flows can come back.** A plain read still shows a Flow whose winner hasn't committed yet. A round must
+  remember the keys it has tried, and skip them.
+- **What stays the same:** the conditional UPDATE decides ownership. Refreshing only chooses what to try.
+- **Unset, nothing is refreshed.** Refuse it without a limit: everything is then tried before a refresh could help.
+
+Measure in this order, each against the one before: the limit alone, then the page size at the best limit, then
+`k` with a page of 100. Implement the last only if the second shows both effects.
+
+### Preferred shards
+
+If the static assignment in experiment 2 helps, try the following on MariaDB before
+changing storage backends. Shuffling has limited influence on which Flows compete
+when each executor submits almost every candidate in a page. Giving executors
+different candidates to try first could reduce duplicate claims.
+
+1. Derive a stable logical shard from each Flow key. For example, divide 256 shards
+   among four executors with 64 preferred shards each. These assignments guide
+   scheduling only. Every claim still requires transactional acquisition and
+   generation checks.
+2. Poll preferred shards in due order. Reassign preferences after executor loss
+   and allow idle executors to help busy peers. Verify that no shard is stranded
+   during reassignment. Per-shard ordering gives no global oldest-first guarantee.
+3. Compare shared polling, static assignment and preferred shards with the same
+   pool, capacity and in-flight limit. Test both burst and staggered arrivals,
+   including a hot shard. Record failed claims per win, lock waits, rows scanned,
+   finished Flows/s, oldest-due age, p99 resume latency and recovery time.
+4. Test notifications separately. A creator could commit a ready Flow and then
+   notify its preferred executor. Drop notifications and verify polling still
+   discovers every due Flow.
 
 ## 4. Reproduce and judge a run
 
