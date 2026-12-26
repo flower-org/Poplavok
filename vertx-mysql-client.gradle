@@ -1,0 +1,43 @@
+// The build of the vertx-sql-client submodule's MySQL driver: see vertx-driver.settings.gradle.
+// Only the driver: the rest of Vert.x is the released one, at the version our modules use.
+plugins {
+    id 'java-library'
+}
+
+group = 'io.vertx'
+version = '5.2.5'
+
+java {
+    sourceCompatibility = '11'
+    targetCompatibility = '11'
+    // On the classpath, like our modules
+    modularity.inferModulePath = false
+}
+
+repositories {
+    mavenCentral()
+}
+
+sourceSets {
+    main {
+        // Generated, and checked in
+        java.srcDir 'src/main/generated'
+        // Not the documentation's examples
+        java.exclude 'examples/**', 'module-info.java'
+    }
+    // Vert.x's own tests run with its Maven build
+    test.java.srcDirs = []
+}
+
+dependencies {
+    api "io.vertx:vertx-core:$version"
+    api "io.vertx:vertx-sql-client:$version"
+    api "io.vertx:vertx-sql-client-codec:$version"
+    compileOnly "io.vertx:vertx-codegen-api:$version"
+    compileOnly "io.vertx:vertx-codegen-json:$version"
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs << '-proc:none' << '-nowarn'
+}

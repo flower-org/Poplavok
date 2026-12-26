@@ -31,3 +31,7 @@
 [submodule "flower-mysql-transactions"]
 	path = flower-mysql-transactions
 	url = https://github.com/flower-org/flower-mysql-transactions
+[submodule "vertx-sql-client"]
+	path = vertx-sql-client
+	url = https://github.com/flower-org/vertx-sql-client.git
+	branch = 5.2.5-parameter-types

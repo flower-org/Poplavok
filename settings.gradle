@@ -17,3 +17,5 @@ include 'FLockerCore'
 project(':FLockerCore').projectDir = file('F-Locker/FLockerCore')
 include 'FLockerMySql'
 project(':FLockerMySql').projectDir = file('F-Locker/FLockerMySql')
+// Vert.x's MySQL driver, with a fix that isn't released yet
+apply from: 'vertx-driver.settings.gradle'

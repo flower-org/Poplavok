@@ -11,6 +11,9 @@ on:
       - 'flower'
       - 'build.gradle'
       - 'settings.gradle'
+      - 'vertx-driver.settings.gradle'
+      - 'vertx-mysql-client.gradle'
+      - 'vertx-sql-client'
       - '.github/workflows/ephemra-tests.yml'
       - '.github/scripts/check-ephemra-tests.py'
   pull_request:
@@ -19,6 +22,9 @@ on:
       - 'flower'
       - 'build.gradle'
       - 'settings.gradle'
+      - 'vertx-driver.settings.gradle'
+      - 'vertx-mysql-client.gradle'
+      - 'vertx-sql-client'
       - '.github/workflows/ephemra-tests.yml'
       - '.github/scripts/check-ephemra-tests.py'
   schedule:

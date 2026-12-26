@@ -1,0 +1,24 @@
+// Applied by Poplavok's settings.gradle and F-Locker's: builds Vert.x's MySQL driver from the vertx-sql-client
+// submodule, and uses it wherever a module depends on io.vertx:vertx-mysql-client:5.2.5. The submodule is flower-org's fork,
+// at release 5.2.5 with a fix: a prepared statement reused after Galera rejected its execute failed with error 1210, or
+// stored a wrong value.
+//
+// Once a Vert.x release has the fix, depend on it, and remove this file, vertx-mysql-client.gradle, the lines that
+// apply this file, and the submodule.
+def poplavok = buildscript.sourceFile.parentFile
+def driver = new File(poplavok, 'vertx-sql-client/vertx-mysql-client')
+if (!new File(driver, 'src').directory) {
+    throw new GradleException("The vertx-sql-client submodule is missing: git submodule update --init vertx-sql-client")
+}
+include 'vertx-mysql-client'
+project(':vertx-mysql-client').projectDir = driver
+project(':vertx-mysql-client').buildFileName = '../../vertx-mysql-client.gradle'
+
+gradle.allprojects {
+    configurations.configureEach {
+        resolutionStrategy.dependencySubstitution {
+            // Only this version: once the modules move to another, they get the released driver
+            substitute module('io.vertx:vertx-mysql-client:5.2.5') using project(':vertx-mysql-client')
+        }
+    }
+}

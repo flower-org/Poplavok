@@ -184,35 +184,36 @@ to estimate average concurrent waiters.
    membership cycles and GC activity. Find the highest rate at which backlog and oldest-due age
    stay bounded. Soak the candidate configuration and exercise shutdown, crash and recovery under load.
 
-### Refreshing stale candidates (proposal, not implemented)
+### Refreshing stale candidates
 
 With a limit on concurrent acquisitions, a page's candidates wait for their turn, and other executors take some
 meanwhile. Trying those costs a transaction each and wins nothing. Reading candidates again lets the database
 leave out the Flows already owned.
 
-**Try the page size first: it needs no code.** With a limit, the next page is read only once the last is used
-up, so no candidate waits behind more than one page of others. A page size of 5 to 10 already refreshes after that
-many attempts. Its cost is that it also narrows the shuffle: executors choose among 5 to 10 Flows rather than 100,
-and collide more.
+**A smaller page isn't the answer.** With a limit, the next page is read only once the last is used up, so a small
+page is fresher. But it also narrows the shuffle, and executors choosing among few Flows collide more. In single
+preliminary runs on a busy host, one acquisition at a time and shuffled, a page of 5 lost 1.77 acquisitions per win
+and a page of 20 lost 1.67, with 35.9 and 39.8 Flows/s.
 
-If small pages help but the narrow shuffle then hurts, add `refreshCandidatesAfter(k)`: read a large page, shuffle
-it, try `k` of its candidates, drop the rest and read again. That sets the choice and the staleness separately.
+`refreshCandidatesAfter(k)`, off by default, sets the choice and the staleness separately: read a large page, shuffle
+it, try `k` of its candidates, drop the rest and read again. `FLOWER_BENCHMARK_REFRESH_AFTER` sets it for the
+benchmark.
 
 | Where to read from again | For | Against |
 |---|---|---|
-| The start of the last page (recommended) | Candidates dropped are read again, less those taken since. The cursor still moves on once a page has nothing left to try, so skipped Flows can't hide later ones. | Reads some rows twice. |
+| The start of the last page (implemented) | Candidates dropped are read again, less those taken since. The cursor still moves on once a page has nothing left to try, so skipped Flows can't hide later ones. | Reads some rows twice. |
 | The very first page | Strictest due order, and sees Flows released since. | Flows skipped here (deferred, reserved) fill the page again: it needs a cursor anyway. |
 | Only recheck the rest of the page, by key | Cheapest read: primary keys only. | Finds no new candidates, and is itself out of date by the next attempt. |
 
 - **Its cost** is the candidate query. It sorts every due Flow by a computed due time, so it gets slower with the
   backlog, and a small `k` runs it often. Measure its latency and rows examined, not only the losses it saves.
-- **Lost Flows can come back.** A plain read still shows a Flow whose winner hasn't committed yet. A round must
-  remember the keys it has tried, and skip them.
+- **Lost Flows can come back.** A plain read still shows a Flow whose winner hasn't committed yet. A round
+  remembers the keys it has tried, and skips them.
 - **What stays the same:** the conditional UPDATE decides ownership. Refreshing only chooses what to try.
-- **Unset, nothing is refreshed.** Refuse it without a limit: everything is then tried before a refresh could help.
+- **Unset, nothing is refreshed.** It's refused without a limit: everything is then tried before a refresh could help.
 
-Measure in this order, each against the one before: the limit alone, then the page size at the best limit, then
-`k` with a page of 100. Implement the last only if the second shows both effects.
+Compare a page of 100 with and without `k` of 5 and 10, one acquisition at a time and at the best limit, shuffled.
+Repeat with a larger backlog, where the candidate query costs more.
 
 ### Preferred shards
 
