@@ -1,0 +1,22 @@
+# ONE TIME on the Debian server template before imaging.
+# Use only the lab workstation as the time source.
+# This replaces the stock client config. Never run it on 192.168.1.20.
+
+sudo cp -an /etc/chrony/chrony.conf /etc/chrony/chrony.conf.original
+printf '%s\n' 'server 192.168.1.20 iburst' 'driftfile /var/lib/chrony/chrony.drift' 'makestep 1 3' 'rtcsync' | sudo tee /etc/chrony/chrony.conf
+sudo /usr/sbin/chronyd -p
+sudo systemctl enable chrony.service
+sudo systemctl restart chrony.service
+
+# The image firewall must allow NTP to 192.168.1.20 and replies.
+# The workstation must permanently allow this client IP.
+# After reboot, synchronization is automatic. Optional checks below.
+
+systemctl is-enabled chrony.service
+systemctl is-active chrony.service
+chronyc -n sources
+chronyc tracking
+date -u
+
+# Look for ^* beside 192.168.1.20 and Leap status Normal.
+# If the workstation is offline, Chrony will retry when it returns.

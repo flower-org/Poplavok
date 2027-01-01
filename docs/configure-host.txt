@@ -1,0 +1,17 @@
+# Run at the local console after restoring the image.
+# Change only these two values. Use an unused IP.
+NAME=big54
+IP=192.168.1.54
+
+# Update the static lan profile, local name resolution and hostname.
+OLD=$(hostname -s)
+sudo sed -Ei "/^iface lan inet static[[:space:]]*$/,/^[^[:space:]]/ s|^([[:space:]]+address[[:space:]]+)[0-9.]+/24[[:space:]]*$|\1${IP}/24|" /etc/network/interfaces
+sudo sed -Ei "s/^(127[.]0[.]1[.]1|192[.]168[.]1[.][0-9]+)[[:space:]]+(${OLD}[.]f[[:space:]]+)?${OLD}[[:space:]]*$/${IP} ${NAME}.f ${NAME}/" /etc/hosts
+sudo hostnamectl set-hostname "$NAME"
+
+# Check the name and address before rebooting.
+cat /etc/hostname /etc/hosts /etc/network/interfaces
+sudo ifup --no-act --force -a
+
+# Reboot to activate the new IP.
+sudo reboot
