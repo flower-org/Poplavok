@@ -11,7 +11,7 @@
 | big52 | Galera member | Intel SSDPEKKF256G8L 256 GB | `269d7c89` |
 | big53 | Galera member | WD PC SN720 512 GB | `7a82757a` |
 
-BIWIN replaced UMIS on the driver after the [standalone MariaDB and Galera trials](../flower-cluster/docs/hp-elitedesk-mariadb-galera.md). Those results describe the UMIS configuration. The BIWIN follow-up below tested storage durability on big50 alone.
+BIWIN replaced UMIS on the driver after the [standalone MariaDB and Galera trials](../flower-cluster/docs/02-hp-elitedesk-mariadb-galera.md). Those results describe the UMIS configuration. The BIWIN follow-up below tested storage durability on big50 alone.
 
 ## Full SSD comparison
 
